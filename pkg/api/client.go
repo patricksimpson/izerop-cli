@@ -103,9 +103,13 @@ type FileEntry struct {
 	StableURL    string `json:"stable_url,omitempty"`
 	ShortCode    string `json:"short_code,omitempty"`
 	ShortURL     string `json:"short_url,omitempty"`
-	ViewsCount   int    `json:"views_count"`
-	LastViewedAt string `json:"last_viewed_at,omitempty"`
-	VersionCount int    `json:"version_count"`
+	ViewsCount        int    `json:"views_count"`
+	MaxViews          *int   `json:"max_views,omitempty"`
+	PasswordProtected bool   `json:"password_protected,omitempty"`
+	LastViewedAt      string `json:"last_viewed_at,omitempty"`
+	AISummary         string `json:"ai_summary,omitempty"`
+	AITags            string `json:"ai_tags,omitempty"`
+	VersionCount      int    `json:"version_count"`
 	ExpiresAt    string `json:"expires_at,omitempty"`
 	Public       bool   `json:"public"`
 	HasBinary    bool   `json:"has_binary"`
@@ -496,6 +500,11 @@ func (c *Client) DownloadFile(fileID string, dest io.Writer) (string, error) {
 
 // CreateTextFile creates a text file (stored in DB, not S3).
 func (c *Client) CreateTextFile(name, contents, directoryID, contentType string) (*FileEntry, error) {
+	return c.CreateTextFileWithOptions(name, contents, directoryID, contentType, nil)
+}
+
+// CreateTextFileWithOptions creates a text file with optional extra fields (e.g. public, expires_in, share_password, max_views).
+func (c *Client) CreateTextFileWithOptions(name, contents, directoryID, contentType string, extraFields map[string]string) (*FileEntry, error) {
 	if contentType == "" {
 		contentType = "text/plain"
 	}
@@ -504,6 +513,9 @@ func (c *Client) CreateTextFile(name, contents, directoryID, contentType string)
 		"contents":     contents,
 		"directory_id": directoryID,
 		"content_type": contentType,
+	}
+	for k, v := range extraFields {
+		payload[k] = v
 	}
 	data, _ := json.Marshal(payload)
 	resp, err := c.do("POST", "/api/v1/files/text", bytes.NewReader(data))

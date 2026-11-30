@@ -17,6 +17,7 @@ import (
 	"github.com/patricksimpson/izerop-cli/internal/auth"
 	"github.com/patricksimpson/izerop-cli/pkg/api"
 	"github.com/patricksimpson/izerop-cli/pkg/config"
+	"github.com/patricksimpson/izerop-cli/pkg/mcp"
 	"github.com/patricksimpson/izerop-cli/pkg/sync"
 	"github.com/patricksimpson/izerop-cli/pkg/sync2"
 	"github.com/patricksimpson/izerop-cli/pkg/updater"
@@ -101,6 +102,8 @@ func main() {
 		cmdVisibility(cfg)
 	case "search":
 		cmdSearch(cfg)
+	case "mcp":
+		cmdMCP(cfg)
 	case "versions":
 		cmdVersions(cfg)
 	case "conflicts":
@@ -582,14 +585,14 @@ func parseDurationSeconds(raw string) (int, error) {
 }
 
 func cmdPush(cfg *config.Config) {
-	// Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d]
+	// Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d] [--password <pw>] [--max-views <n>]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d]\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d] [--password <pw>] [--max-views <n>]\n")
 		os.Exit(1)
 	}
 
 	filePath := os.Args[2]
-	var dirID, name, expiresRaw string
+	var dirID, name, expiresRaw, password, maxViews string
 	public := false
 
 	for i := 3; i < len(os.Args); i++ {
@@ -609,6 +612,16 @@ func cmdPush(cfg *config.Config) {
 		case "--expires":
 			if i+1 < len(os.Args) {
 				expiresRaw = os.Args[i+1]
+				i++
+			}
+		case "--password":
+			if i+1 < len(os.Args) {
+				password = os.Args[i+1]
+				i++
+			}
+		case "--max-views":
+			if i+1 < len(os.Args) {
+				maxViews = os.Args[i+1]
 				i++
 			}
 		}
@@ -644,6 +657,12 @@ func cmdPush(cfg *config.Config) {
 			os.Exit(1)
 		}
 		extraFields["expires_in"] = strconv.Itoa(secs)
+	}
+	if password != "" {
+		extraFields["share_password"] = password
+	}
+	if maxViews != "" {
+		extraFields["max_views"] = maxViews
 	}
 	if len(extraFields) == 0 {
 		extraFields = nil
@@ -684,15 +703,16 @@ func cmdPush(cfg *config.Config) {
 }
 
 func cmdVisibility(cfg *config.Config) {
-	// Usage: izerop visibility <file_id_or_name> --public | --private
+	// Usage: izerop visibility <file_id_or_name> --public | --private [--password <pw>] [--max-views <n>] [--expires 24h|7d]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop visibility <file_id_or_name> --public | --private\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop visibility <file_id_or_name> --public | --private [--password <pw>] [--max-views <n>] [--expires 24h|7d]\n")
 		os.Exit(1)
 	}
 
 	target := os.Args[2]
 	setPublic := false
 	setPrivate := false
+	var password, maxViews, expiresRaw string
 
 	for i := 3; i < len(os.Args); i++ {
 		switch os.Args[i] {
@@ -700,6 +720,21 @@ func cmdVisibility(cfg *config.Config) {
 			setPublic = true
 		case "--private":
 			setPrivate = true
+		case "--password":
+			if i+1 < len(os.Args) {
+				password = os.Args[i+1]
+				i++
+			}
+		case "--max-views":
+			if i+1 < len(os.Args) {
+				maxViews = os.Args[i+1]
+				i++
+			}
+		case "--expires":
+			if i+1 < len(os.Args) {
+				expiresRaw = os.Args[i+1]
+				i++
+			}
 		}
 	}
 
@@ -728,7 +763,25 @@ func cmdVisibility(cfg *config.Config) {
 		_ = file
 	}
 
-	updated, err := client.SetFileVisibility(fileID, setPublic)
+	updates := map[string]string{
+		"public": strconv.FormatBool(setPublic),
+	}
+	if password != "" {
+		updates["share_password"] = password
+	}
+	if maxViews != "" {
+		updates["max_views"] = maxViews
+	}
+	if expiresRaw != "" {
+		secs, err := parseDurationSeconds(expiresRaw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		updates["expires_in"] = strconv.Itoa(secs)
+	}
+
+	updated, err := client.UpdateFile(fileID, updates)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to update visibility: %v\n", err)
 		os.Exit(1)
@@ -741,6 +794,15 @@ func cmdVisibility(cfg *config.Config) {
 		}
 	} else {
 		fmt.Printf("🔒 %s is now private\n", updated.Name)
+	}
+}
+
+func cmdMCP(cfg *config.Config) {
+	client := newClient(cfg)
+	srv := mcp.NewServer(client, version)
+	if err := srv.Run(os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "MCP server error: %v\n", err)
+		os.Exit(1)
 	}
 }
 
