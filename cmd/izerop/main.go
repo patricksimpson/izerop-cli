@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -17,6 +19,7 @@ import (
 	"github.com/patricksimpson/izerop-cli/internal/auth"
 	"github.com/patricksimpson/izerop-cli/pkg/api"
 	"github.com/patricksimpson/izerop-cli/pkg/config"
+	izcrypto "github.com/patricksimpson/izerop-cli/pkg/crypto"
 	"github.com/patricksimpson/izerop-cli/pkg/mcp"
 	"github.com/patricksimpson/izerop-cli/pkg/sync"
 	"github.com/patricksimpson/izerop-cli/pkg/sync2"
@@ -68,7 +71,7 @@ func main() {
 	}
 
 	cfg, err := config.LoadProfile(activeProfile)
-	if err != nil && os.Args[1] != "login" && os.Args[1] != "version" && os.Args[1] != "help" && os.Args[1] != "profile" {
+	if err != nil && os.Args[1] != "login" && os.Args[1] != "version" && os.Args[1] != "help" && os.Args[1] != "profile" && os.Args[1] != "encrypt" && os.Args[1] != "decrypt" {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 		fmt.Fprintf(os.Stderr, "Run 'izerop login' to configure.\n")
 		os.Exit(1)
@@ -96,6 +99,10 @@ func main() {
 		cmdReconcile(cfg)
 	case "push":
 		cmdPush(cfg)
+	case "encrypt":
+		cmdEncrypt()
+	case "decrypt":
+		cmdDecrypt()
 	case "url":
 		cmdURL(cfg)
 	case "visibility":
@@ -585,15 +592,16 @@ func parseDurationSeconds(raw string) (int, error) {
 }
 
 func cmdPush(cfg *config.Config) {
-	// Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d] [--password <pw>] [--max-views <n>]
+	// Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d] [--password <pw>] [--max-views <n>] [--encrypt] [--passphrase <pass>]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d] [--password <pw>] [--max-views <n>]\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d] [--password <pw>] [--max-views <n>] [--encrypt] [--passphrase <pass>]\n")
 		os.Exit(1)
 	}
 
 	filePath := os.Args[2]
-	var dirID, name, expiresRaw, password, maxViews string
+	var dirID, name, expiresRaw, password, maxViews, passphrase string
 	public := false
+	encrypt := false
 
 	for i := 3; i < len(os.Args); i++ {
 		switch os.Args[i] {
@@ -609,6 +617,14 @@ func cmdPush(cfg *config.Config) {
 			}
 		case "--public":
 			public = true
+		case "--encrypt", "-e":
+			encrypt = true
+		case "--passphrase":
+			if i+1 < len(os.Args) {
+				passphrase = os.Args[i+1]
+				encrypt = true
+				i++
+			}
 		case "--expires":
 			if i+1 < len(os.Args) {
 				expiresRaw = os.Args[i+1]
@@ -644,9 +660,66 @@ func cmdPush(cfg *config.Config) {
 	}
 
 	client := newClient(cfg)
-
-	fmt.Printf("Uploading %s (%s)...\n", filePath, formatSize(info.Size()))
+	uploadPath := filePath
+	uploadName := name
 	extraFields := map[string]string{}
+	generatedPass := false
+
+	if encrypt {
+		if passphrase == "" {
+			var genErr error
+			passphrase, genErr = izcrypto.GeneratePassphrase()
+			if genErr != nil {
+				fmt.Fprintf(os.Stderr, "Failed to generate passphrase: %v\n", genErr)
+				os.Exit(1)
+			}
+			generatedPass = true
+		} else if len(passphrase) < izcrypto.MinPassphraseLen {
+			fmt.Fprintf(os.Stderr, "Passphrase must be at least %d characters.\n", izcrypto.MinPassphraseLen)
+			os.Exit(1)
+		}
+
+		origName := uploadName
+		if origName == "" {
+			origName = filepath.Base(filePath)
+		}
+		origType := mime.TypeByExtension(filepath.Ext(origName))
+		if origType == "" {
+			origType = "application/octet-stream"
+		}
+
+		tmpFile, tmpErr := os.CreateTemp("", "izerop-enc-*.izenc")
+		if tmpErr != nil {
+			fmt.Fprintf(os.Stderr, "Failed to create temp file: %v\n", tmpErr)
+			os.Exit(1)
+		}
+		tmpPath := tmpFile.Name()
+		tmpFile.Close()
+		defer os.Remove(tmpPath)
+
+		fmt.Printf("🔐 Encrypting %s locally with AES-256-GCM (PBKDF2 600k)...\n", origName)
+		if encErr := izcrypto.EncryptFile(filePath, tmpPath, passphrase); encErr != nil {
+			fmt.Fprintf(os.Stderr, "Encryption failed: %v\n", encErr)
+			os.Exit(1)
+		}
+
+		uploadPath = tmpPath
+		uploadName = origName
+		if !strings.HasSuffix(strings.ToLower(uploadName), ".izenc") {
+			uploadName += ".izenc"
+		}
+		extraFields["client_encrypted"] = "true"
+		extraFields["encryption_original_name"] = origName
+		extraFields["encryption_original_type"] = origType
+	}
+
+	uploadStat, _ := os.Stat(uploadPath)
+	uploadSize := info.Size()
+	if uploadStat != nil {
+		uploadSize = uploadStat.Size()
+	}
+
+	fmt.Printf("Uploading %s (%s)...\n", filePath, formatSize(uploadSize))
 	if public {
 		extraFields["public"] = "true"
 	}
@@ -667,7 +740,7 @@ func cmdPush(cfg *config.Config) {
 	if len(extraFields) == 0 {
 		extraFields = nil
 	}
-	file, err := client.UploadFileWithOptions(filePath, dirID, name, extraFields)
+	file, err := client.UploadFileWithOptions(uploadPath, dirID, uploadName, extraFields)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Upload failed: %v\n", err)
 		os.Exit(1)
@@ -677,29 +750,128 @@ func cmdPush(cfg *config.Config) {
 	if file.Public {
 		publicLabel = " 🌐 public"
 	}
-	fmt.Printf("✅ Uploaded: %s (%s)%s\n", file.Name, file.ID[:8], publicLabel)
+	encLabel := ""
+	if encrypt {
+		encLabel = " 🔐 E2EE"
+	}
+	fmt.Printf("✅ Uploaded: %s (%s)%s%s\n", file.Name, file.ID[:8], publicLabel, encLabel)
 	if file.Public && file.ShortURL != "" {
 		fmt.Printf("🔗 %s\n", file.ShortURL)
 	} else if file.Public && file.URL != "" {
 		fmt.Printf("🔗 %s\n", file.URL)
 	}
-
-	// Update sync state so future syncs can detect conflicts
-	absPath, _ := filepath.Abs(filePath)
-	syncDir := cfg.SyncDir
-	if relPath, relErr := filepath.Rel(syncDir, absPath); relErr == nil && !strings.HasPrefix(relPath, "..") {
-		localHash, hashErr := sync2.HashFile(absPath)
-		if hashErr == nil {
-			tree, _ := sync2.LoadState(activeProfile)
-			tree.Files[relPath] = sync2.SyncedFile{
-				RemoteID:   file.ID,
-				LocalHash:  localHash,
-				RemoteHash: file.ContentHash,
-				Size:       info.Size(),
-			}
-			sync2.SaveState(activeProfile, tree)
+	if encrypt {
+		if generatedPass {
+			fmt.Printf("🔑 Passphrase (generated — save & share separately, never sent to izerop): %s\n", passphrase)
+		} else {
+			fmt.Printf("🔑 Decryption passphrase was never sent to izerop; share it separately with your recipient.\n")
 		}
 	}
+
+	// Update sync state so future syncs can detect conflicts (only for non-encrypted direct files)
+	if !encrypt {
+		absPath, _ := filepath.Abs(filePath)
+		syncDir := cfg.SyncDir
+		if relPath, relErr := filepath.Rel(syncDir, absPath); relErr == nil && !strings.HasPrefix(relPath, "..") {
+			localHash, hashErr := sync2.HashFile(absPath)
+			if hashErr == nil {
+				tree, _ := sync2.LoadState(activeProfile)
+				tree.Files[relPath] = sync2.SyncedFile{
+					RemoteID:   file.ID,
+					LocalHash:  localHash,
+					RemoteHash: file.ContentHash,
+					Size:       info.Size(),
+				}
+				sync2.SaveState(activeProfile, tree)
+			}
+		}
+	}
+}
+
+func cmdEncrypt() {
+	// Usage: izerop encrypt <file> [-o <output.izenc>] [--passphrase <pass>]
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "Usage: izerop encrypt <file> [-o <output.izenc>] [--passphrase <pass>]\n")
+		os.Exit(1)
+	}
+	src := os.Args[2]
+	outPath := src + ".izenc"
+	var passphrase string
+	for i := 3; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "-o", "--output":
+			if i+1 < len(os.Args) {
+				outPath = os.Args[i+1]
+				i++
+			}
+		case "--passphrase":
+			if i+1 < len(os.Args) {
+				passphrase = os.Args[i+1]
+				i++
+			}
+		}
+	}
+
+	generated := false
+	if passphrase == "" {
+		var err error
+		passphrase, err = izcrypto.GeneratePassphrase()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to generate passphrase: %v\n", err)
+			os.Exit(1)
+		}
+		generated = true
+	}
+
+	if err := izcrypto.EncryptFile(src, outPath, passphrase); err != nil {
+		fmt.Fprintf(os.Stderr, "Encryption failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("🔐 Encrypted %s → %s\n", src, outPath)
+	if generated {
+		fmt.Printf("🔑 Passphrase: %s\n", passphrase)
+	}
+}
+
+func cmdDecrypt() {
+	// Usage: izerop decrypt <file.izenc> [-o <output>] [--passphrase <pass>]
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "Usage: izerop decrypt <file.izenc> [-o <output>] [--passphrase <pass>]\n")
+		os.Exit(1)
+	}
+	src := os.Args[2]
+	outPath := strings.TrimSuffix(src, ".izenc")
+	if outPath == src {
+		outPath = src + ".decrypted"
+	}
+	var passphrase string
+	for i := 3; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "-o", "--output":
+			if i+1 < len(os.Args) {
+				outPath = os.Args[i+1]
+				i++
+			}
+		case "--passphrase":
+			if i+1 < len(os.Args) {
+				passphrase = os.Args[i+1]
+				i++
+			}
+		}
+	}
+
+	if passphrase == "" {
+		fmt.Fprint(os.Stderr, "Enter decryption passphrase: ")
+		reader := bufio.NewReader(os.Stdin)
+		line, _ := reader.ReadString('\n')
+		passphrase = strings.TrimSpace(line)
+	}
+
+	if err := izcrypto.DecryptFile(src, outPath, passphrase); err != nil {
+		fmt.Fprintf(os.Stderr, "Decryption failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("🔓 Decrypted %s → %s\n", src, outPath)
 }
 
 func cmdVisibility(cfg *config.Config) {
