@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,19 +92,38 @@ func (c *Client) GetSyncStatus() (*SyncStatus, error) {
 
 // FileEntry represents a file from /api/v1/files.
 type FileEntry struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	DirectoryID string `json:"directory_id"`
-	Size        int64  `json:"size"`
-	ContentType string `json:"content_type"`
-	ContentHash string `json:"content_hash,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Public      bool   `json:"public"`
-	HasBinary   bool   `json:"has_binary"`
-	HasText     bool   `json:"has_text"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Path         string `json:"path"`
+	DirectoryID  string `json:"directory_id"`
+	Size         int64  `json:"size"`
+	ContentType  string `json:"content_type"`
+	ContentHash  string `json:"content_hash,omitempty"`
+	URL          string `json:"url,omitempty"`
+	StableURL    string `json:"stable_url,omitempty"`
+	ShortCode    string `json:"short_code,omitempty"`
+	ShortURL     string `json:"short_url,omitempty"`
+	ViewsCount   int    `json:"views_count"`
+	LastViewedAt string `json:"last_viewed_at,omitempty"`
+	VersionCount int    `json:"version_count"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	Public       bool   `json:"public"`
+	HasBinary    bool   `json:"has_binary"`
+	HasText      bool   `json:"has_text"`
+	CreatedAt    string `json:"created_at"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
+// FileVersion represents an archived version of a file.
+type FileVersion struct {
+	ID            string `json:"id"`
+	VersionNumber int    `json:"version_number"`
+	Size          int64  `json:"size"`
+	ContentType   string `json:"content_type"`
+	ContentHash   string `json:"content_hash,omitempty"`
+	URL           string `json:"url,omitempty"`
+	ShortURL      string `json:"short_url,omitempty"`
+	CreatedAt     string `json:"created_at"`
 }
 
 // GetFile fetches a single file by ID.
@@ -154,6 +174,55 @@ func (c *Client) ListFiles(directoryID string) ([]FileEntry, error) {
 	}
 
 	return wrapper.Files, nil
+}
+
+// SearchFiles searches remote files by name, short code, or contents.
+func (c *Client) SearchFiles(query string) ([]FileEntry, error) {
+	path := fmt.Sprintf("/api/v1/files?q=%s", url.QueryEscape(query))
+	resp, err := c.do("GET", path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, truncateBody(body, 200))
+	}
+
+	var wrapper struct {
+		Files []FileEntry `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
+		return nil, fmt.Errorf("could not decode response: %w", err)
+	}
+
+	return wrapper.Files, nil
+}
+
+// ListFileVersions fetches archived versions of a file.
+func (c *Client) ListFileVersions(fileID string) (int, []FileVersion, error) {
+	path := fmt.Sprintf("/api/v1/files/%s/versions", fileID)
+	resp, err := c.do("GET", path, nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return 0, nil, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, truncateBody(body, 200))
+	}
+
+	var wrapper struct {
+		CurrentVersion int           `json:"current_version"`
+		Versions       []FileVersion `json:"versions"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&wrapper); err != nil {
+		return 0, nil, fmt.Errorf("could not decode response: %w", err)
+	}
+
+	return wrapper.CurrentVersion, wrapper.Versions, nil
 }
 
 // Directory represents a directory from /api/v1/directories.

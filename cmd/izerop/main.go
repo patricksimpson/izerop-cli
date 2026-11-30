@@ -99,6 +99,10 @@ func main() {
 		cmdURL(cfg)
 	case "visibility":
 		cmdVisibility(cfg)
+	case "search":
+		cmdSearch(cfg)
+	case "versions":
+		cmdVersions(cfg)
 	case "conflicts":
 		cmdConflicts(cfg)
 	case "pull":
@@ -544,15 +548,48 @@ func cmdReconcile(cfg *config.Config) {
 	fmt.Println("\n✅ Reconcile complete")
 }
 
+func parseDurationSeconds(raw string) (int, error) {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return 0, nil
+	}
+	if strings.HasSuffix(s, "d") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("invalid duration: %s", raw)
+		}
+		return n * 86400, nil
+	}
+	if strings.HasSuffix(s, "h") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "h"))
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("invalid duration: %s", raw)
+		}
+		return n * 3600, nil
+	}
+	if strings.HasSuffix(s, "m") {
+		n, err := strconv.Atoi(strings.TrimSuffix(s, "m"))
+		if err != nil || n <= 0 {
+			return 0, fmt.Errorf("invalid duration: %s", raw)
+		}
+		return n * 60, nil
+	}
+	n, err := strconv.Atoi(strings.TrimSuffix(s, "s"))
+	if err != nil || n <= 0 {
+		return 0, fmt.Errorf("invalid duration: %s", raw)
+	}
+	return n, nil
+}
+
 func cmdPush(cfg *config.Config) {
-	// Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public]
+	// Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public]\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop push <file> [--dir <directory_id>] [--name <name>] [--public] [--expires 24h|7d]\n")
 		os.Exit(1)
 	}
 
 	filePath := os.Args[2]
-	var dirID, name string
+	var dirID, name, expiresRaw string
 	public := false
 
 	for i := 3; i < len(os.Args); i++ {
@@ -569,6 +606,11 @@ func cmdPush(cfg *config.Config) {
 			}
 		case "--public":
 			public = true
+		case "--expires":
+			if i+1 < len(os.Args) {
+				expiresRaw = os.Args[i+1]
+				i++
+			}
 		}
 	}
 
@@ -591,9 +633,20 @@ func cmdPush(cfg *config.Config) {
 	client := newClient(cfg)
 
 	fmt.Printf("Uploading %s (%s)...\n", filePath, formatSize(info.Size()))
-	var extraFields map[string]string
+	extraFields := map[string]string{}
 	if public {
-		extraFields = map[string]string{"public": "true"}
+		extraFields["public"] = "true"
+	}
+	if expiresRaw != "" {
+		secs, err := parseDurationSeconds(expiresRaw)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v (use e.g. 1h, 24h, 7d, 30d)\n", err)
+			os.Exit(1)
+		}
+		extraFields["expires_in"] = strconv.Itoa(secs)
+	}
+	if len(extraFields) == 0 {
+		extraFields = nil
 	}
 	file, err := client.UploadFileWithOptions(filePath, dirID, name, extraFields)
 	if err != nil {
@@ -606,6 +659,11 @@ func cmdPush(cfg *config.Config) {
 		publicLabel = " 🌐 public"
 	}
 	fmt.Printf("✅ Uploaded: %s (%s)%s\n", file.Name, file.ID[:8], publicLabel)
+	if file.Public && file.ShortURL != "" {
+		fmt.Printf("🔗 %s\n", file.ShortURL)
+	} else if file.Public && file.URL != "" {
+		fmt.Printf("🔗 %s\n", file.URL)
+	}
 
 	// Update sync state so future syncs can detect conflicts
 	absPath, _ := filepath.Abs(filePath)
@@ -678,8 +736,91 @@ func cmdVisibility(cfg *config.Config) {
 
 	if updated.Public {
 		fmt.Printf("🌐 %s is now public\n", updated.Name)
+		if updated.ShortURL != "" {
+			fmt.Printf("🔗 %s\n", updated.ShortURL)
+		}
 	} else {
 		fmt.Printf("🔒 %s is now private\n", updated.Name)
+	}
+}
+
+func cmdSearch(cfg *config.Config) {
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "Usage: izerop search <query>\n")
+		os.Exit(1)
+	}
+	query := strings.Join(os.Args[2:], " ")
+	client := newClient(cfg)
+	files, err := client.SearchFiles(query)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Search failed: %v\n", err)
+		os.Exit(1)
+	}
+	if len(files) == 0 {
+		fmt.Printf("No files matching %q\n", query)
+		return
+	}
+	for _, f := range files {
+		vis := "🔒"
+		link := ""
+		if f.Public {
+			vis = "🌐"
+			if f.ShortURL != "" {
+				link = "  " + f.ShortURL
+			}
+		}
+		views := ""
+		if f.ViewsCount > 0 {
+			views = fmt.Sprintf("  (%d views)", f.ViewsCount)
+		}
+		fmt.Printf("%s %-36s %8s%s%s\n", vis, f.Path, formatSize(f.Size), link, views)
+	}
+}
+
+func cmdVersions(cfg *config.Config) {
+	if len(os.Args) < 3 {
+		fmt.Fprintf(os.Stderr, "Usage: izerop versions <file_id_or_name>\n")
+		os.Exit(1)
+	}
+	target := os.Args[2]
+	client := newClient(cfg)
+
+	fileID := target
+	file, err := client.GetFile(fileID)
+	if err != nil {
+		fileID = resolveFileIDByName(client, target)
+		if fileID == "" {
+			fmt.Fprintf(os.Stderr, "File not found: %s\n", target)
+			os.Exit(1)
+		}
+		file, err = client.GetFile(fileID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to fetch file: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	currentVer, versions, err := client.ListFileVersions(fileID)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to fetch versions: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("📄 %s (current: v%d)", file.Name, currentVer)
+	if file.Public && file.ShortURL != "" {
+		fmt.Printf("  🔗 %s", file.ShortURL)
+	}
+	fmt.Println()
+	if len(versions) == 0 {
+		fmt.Println("  No previous versions saved yet.")
+		return
+	}
+	for _, v := range versions {
+		link := v.ShortURL
+		if !file.Public || link == "" {
+			link = v.URL
+		}
+		fmt.Printf("  v%-3d %8s  %s  %s\n", v.VersionNumber, formatSize(v.Size), v.CreatedAt, link)
 	}
 }
 
@@ -819,82 +960,85 @@ func cmdConflicts(cfg *config.Config) {
 	fmt.Printf("\n✅ Resolved %d conflict(s)\n", resolved)
 }
 
+func printFileURL(cfg *config.Config, f *api.FileEntry, wantAsset, wantStable bool) {
+	if wantAsset && f.URL != "" {
+		fmt.Println(f.URL)
+		return
+	}
+	if wantStable && f.StableURL != "" {
+		fmt.Println(f.StableURL)
+		return
+	}
+	if f.ShortURL != "" {
+		fmt.Println(f.ShortURL)
+		return
+	}
+	if f.URL != "" {
+		fmt.Println(f.URL)
+		return
+	}
+	fmt.Printf("%s/api/v1/files/%s/download\n", cfg.ServerURL, f.ID)
+}
+
 func cmdURL(cfg *config.Config) {
-	// Usage: izerop url <file>
-	// Resolves a local file path to its remote URL via the sync state or by searching remote files.
+	// Usage: izerop url <file> [--asset] [--stable]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop url <file>\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop url <file> [--asset] [--stable]\n")
 		os.Exit(1)
 	}
 
 	filePath := os.Args[2]
-
-	// Resolve to absolute path
-	absPath, err := filepath.Abs(filePath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Invalid path: %v\n", err)
-		os.Exit(1)
+	wantAsset := false
+	wantStable := false
+	for i := 3; i < len(os.Args); i++ {
+		switch os.Args[i] {
+		case "--asset", "--raw":
+			wantAsset = true
+		case "--stable":
+			wantStable = true
+		}
 	}
 
 	client := newClient(cfg)
 
-	// Try to find via sync state first (faster, no API calls for ID lookup)
-	syncDir := cfg.SyncDir
-	if syncDir != "" {
-		absSyncDir, _ := filepath.Abs(syncDir)
-		if strings.HasPrefix(absPath, absSyncDir+"/") {
-			relPath, _ := filepath.Rel(absSyncDir, absPath)
-			state, _ := sync.LoadState(activeProfile)
+	// Try direct ID lookup first
+	if file, err := client.GetFile(filePath); err == nil {
+		printFileURL(cfg, file, wantAsset, wantStable)
+		return
+	}
 
-			// Check Files state
-			if rec, ok := state.Files[relPath]; ok && rec.RemoteID != "" {
-				file, err := client.GetFile(rec.RemoteID)
-				if err == nil && file.URL != "" {
-					fmt.Println(file.URL)
-					return
-				}
-				// If URL not available, fall through to show the download endpoint
-				if err == nil {
-					fmt.Printf("%s/api/v1/files/%s/download\n", cfg.ServerURL, rec.RemoteID)
-					return
-				}
-			}
+	// Resolve to absolute path for sync state lookup
+	absPath, err := filepath.Abs(filePath)
+	if err == nil {
+		syncDir := cfg.SyncDir
+		if syncDir != "" {
+			absSyncDir, _ := filepath.Abs(syncDir)
+			if strings.HasPrefix(absPath, absSyncDir+"/") {
+				relPath, _ := filepath.Rel(absSyncDir, absPath)
+				state, _ := sync.LoadState(activeProfile)
 
-			// Check Notes state
-			if noteID, ok := state.Notes[relPath]; ok {
-				file, err := client.GetFile(noteID)
-				if err == nil && file.URL != "" {
-					fmt.Println(file.URL)
-					return
+				if rec, ok := state.Files[relPath]; ok && rec.RemoteID != "" {
+					if file, err := client.GetFile(rec.RemoteID); err == nil {
+						printFileURL(cfg, file, wantAsset, wantStable)
+						return
+					}
 				}
-				if err == nil {
-					fmt.Printf("%s/api/v1/files/%s/download\n", cfg.ServerURL, noteID)
-					return
+				if noteID, ok := state.Notes[relPath]; ok {
+					if file, err := client.GetFile(noteID); err == nil {
+						printFileURL(cfg, file, wantAsset, wantStable)
+						return
+					}
 				}
 			}
 		}
 	}
 
-	// Fallback: search remote files by name
-	fileName := filepath.Base(absPath)
-	dirs, err := client.ListDirectories()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-
-	for _, dir := range dirs {
-		files, err := client.ListFiles(dir.ID)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if f.Name == fileName {
-				if f.URL != "" {
-					fmt.Println(f.URL)
-				} else {
-					fmt.Printf("%s/api/v1/files/%s/download\n", cfg.ServerURL, f.ID)
-				}
+	// Fast search via API ?q=
+	fileName := filepath.Base(filePath)
+	if matches, err := client.SearchFiles(fileName); err == nil {
+		for i := range matches {
+			if matches[i].Name == fileName {
+				printFileURL(cfg, &matches[i], wantAsset, wantStable)
 				return
 			}
 		}
@@ -2174,9 +2318,11 @@ Commands:
   reconcile Full reconcile using server manifest (recovery/verification)
   watch     Watch and sync (fsnotify + polling, --daemon for background)
   logs      View watch daemon logs (--follow, --tail N)
-  push      Upload files to server (--public to make public)
-  url       Get the direct asset URL for a file
-  visibility  Set a file's public/private visibility
+  push      Upload files (--public, --expires 24h|7d, prints short URL)
+  url       Get the short URL for a file (--asset for direct asset URL)
+  search    Search remote files, notes, and short codes
+  versions  List version history for a file
+  visibility  Set a file's public/private visibility (prints short URL)
   conflicts List and resolve conflict files
   pull      Download files from server
   ls        List remote files and directories
