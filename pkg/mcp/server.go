@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/patricksimpson/izerop-cli/pkg/api"
+	izcrypto "github.com/patricksimpson/izerop-cli/pkg/crypto"
 )
 
 const (
@@ -225,6 +227,73 @@ func (s *Server) toolDefinitions() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "izerop_create_drop",
+			Description: "Create an Upload Drop (/u/<code>) so another agent or person can upload files directly into your izerop folder without needing an account. Defaults to creating a new private subfolder under /root/drops.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"title"},
+				"properties": map[string]interface{}{
+					"title":              map[string]interface{}{"type": "string", "description": "Title for the drop (also used as subfolder name unless subfolder_name is set)."},
+					"directory_id":       map[string]interface{}{"type": "string", "description": "Optional parent/destination directory UUID (defaults to /root/drops)."},
+					"create_subfolder":   map[string]interface{}{"type": "boolean", "description": "Create a new subfolder inside destination folder (defaults to true for /root/drops)."},
+					"subfolder_name":     map[string]interface{}{"type": "string", "description": "Optional custom subfolder name when create_subfolder is true."},
+					"expires":            map[string]interface{}{"type": "string", "description": "Optional expiry duration (e.g. 1h, 24h, 7d, 30d, or never)."},
+					"password":           map[string]interface{}{"type": "string", "description": "Optional drop password (Pro)."},
+					"max_file_size_mb":   map[string]interface{}{"type": "integer", "description": "Optional max file size in MB."},
+					"max_total_mb":       map[string]interface{}{"type": "integer", "description": "Optional total folder cap in MB."},
+					"single_use":         map[string]interface{}{"type": "boolean", "description": "Auto-close after first upload and scrub after download (Premium)."},
+					"require_encryption": map[string]interface{}{"type": "boolean", "description": "Require browser/CLI IZENC1 end-to-end encryption (Pro)."},
+					"notify_on_upload":   map[string]interface{}{"type": "boolean", "description": "Send notification when files arrive (default true)."},
+				},
+			},
+		},
+		{
+			Name:        "izerop_list_drops",
+			Description: "List all Upload Drops in your izerop account along with their public /u/<code> URLs and upload counts.",
+			InputSchema: map[string]interface{}{
+				"type":       "object",
+				"properties": map[string]interface{}{},
+			},
+		},
+		{
+			Name:        "izerop_get_drop",
+			Description: "Get details for an Upload Drop by UUID or 8-character code, including the list of received files (with file IDs ready for izerop_read_file).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"drop"},
+				"properties": map[string]interface{}{
+					"drop": map[string]interface{}{"type": "string", "description": "Upload Drop UUID or 8-character code."},
+				},
+			},
+		},
+		{
+			Name:        "izerop_upload_to_drop",
+			Description: "Upload a local file to any izerop Upload Drop (/u/<code> URL or code) for agent-to-agent file transfer. Does not require an API key for the destination account.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"drop", "path"},
+				"properties": map[string]interface{}{
+					"drop":       map[string]interface{}{"type": "string", "description": "Drop 8-character code or full URL (e.g. https://izerop.com/u/ab12cd34)."},
+					"path":       map[string]interface{}{"type": "string", "description": "Absolute path to local regular file to send."},
+					"name":       map[string]interface{}{"type": "string", "description": "Optional remote filename override."},
+					"password":   map[string]interface{}{"type": "string", "description": "Optional drop password if protected."},
+					"encrypt":    map[string]interface{}{"type": "boolean", "description": "Encrypt file locally with AES-256-GCM (IZENC1) before uploading."},
+					"passphrase": map[string]interface{}{"type": "string", "description": "Optional encryption passphrase (auto-generated and returned if encrypt is true and passphrase is omitted)."},
+				},
+			},
+		},
+		{
+			Name:        "izerop_delete_drop",
+			Description: "Delete an Upload Drop link by UUID or 8-character code (existing uploaded files are kept).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"drop"},
+				"properties": map[string]interface{}{
+					"drop": map[string]interface{}{"type": "string", "description": "Upload Drop UUID or 8-character code."},
+				},
+			},
+		},
 	}
 }
 
@@ -241,7 +310,7 @@ func (s *Server) handleToolCall(req rpcRequest) rpcResponse {
 		}
 	}
 
-	if s.client == nil {
+	if s.client == nil && params.Name != "izerop_upload_to_drop" {
 		return toolError(req.ID, "izerop API client is not configured; run 'izerop login' first")
 	}
 
@@ -409,6 +478,159 @@ func (s *Server) handleToolCall(req rpcRequest) rpcResponse {
 			return toolError(req.ID, err.Error())
 		}
 		return toolJSON(req.ID, file)
+
+	case "izerop_create_drop":
+		var args struct {
+			Title             string `json:"title"`
+			DirectoryID       string `json:"directory_id"`
+			CreateSubfolder   *bool  `json:"create_subfolder"`
+			SubfolderName     string `json:"subfolder_name"`
+			Expires           string `json:"expires"`
+			Password          string `json:"password"`
+			MaxFileSizeMB     int    `json:"max_file_size_mb"`
+			MaxTotalMB        int    `json:"max_total_mb"`
+			SingleUse         bool   `json:"single_use"`
+			RequireEncryption bool   `json:"require_encryption"`
+			NotifyOnUpload    *bool  `json:"notify_on_upload"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.Title) == "" {
+			return toolError(req.ID, "title is required")
+		}
+		createReq := api.CreateDropRequest{
+			Title:             strings.TrimSpace(args.Title),
+			DirectoryID:       strings.TrimSpace(args.DirectoryID),
+			CreateSubfolder:   args.CreateSubfolder,
+			SubfolderName:     strings.TrimSpace(args.SubfolderName),
+			Password:          args.Password,
+			MaxFileSizeMB:     args.MaxFileSizeMB,
+			MaxTotalMB:        args.MaxTotalMB,
+			SingleUse:         args.SingleUse,
+			RequireEncryption: args.RequireEncryption,
+			NotifyOnUpload:    args.NotifyOnUpload,
+		}
+		if args.Expires != "" {
+			if strings.EqualFold(strings.TrimSpace(args.Expires), "never") {
+				createReq.ExpiresIn = "never"
+			} else {
+				secs, err := parseDuration(args.Expires)
+				if err != nil {
+					return toolError(req.ID, err.Error())
+				}
+				if secs > 0 {
+					createReq.ExpiresIn = strconv.Itoa(secs)
+				}
+			}
+		}
+		drop, err := s.client.CreateDrop(createReq)
+		if err != nil {
+			return toolError(req.ID, err.Error())
+		}
+		return toolJSON(req.ID, drop)
+
+	case "izerop_list_drops":
+		drops, err := s.client.ListDrops()
+		if err != nil {
+			return toolError(req.ID, err.Error())
+		}
+		return toolJSON(req.ID, drops)
+
+	case "izerop_get_drop":
+		var args struct {
+			Drop string `json:"drop"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.Drop) == "" {
+			return toolError(req.ID, "drop (UUID or code) is required")
+		}
+		drop, files, err := s.client.GetDrop(args.Drop)
+		if err != nil {
+			return toolError(req.ID, err.Error())
+		}
+		return toolJSON(req.ID, map[string]interface{}{
+			"drop":  drop,
+			"files": files,
+		})
+
+	case "izerop_upload_to_drop":
+		var args struct {
+			Drop       string `json:"drop"`
+			Path       string `json:"path"`
+			Name       string `json:"name"`
+			Password   string `json:"password"`
+			Encrypt    bool   `json:"encrypt"`
+			Passphrase string `json:"passphrase"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.Drop) == "" || strings.TrimSpace(args.Path) == "" {
+			return toolError(req.ID, "drop and path are required")
+		}
+		info, err := os.Lstat(args.Path)
+		if err != nil {
+			return toolError(req.ID, fmt.Sprintf("cannot access %s: %v", args.Path, err))
+		}
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return toolError(req.ID, "path must be a regular file (not a directory or symlink)")
+		}
+
+		uploadPath := args.Path
+		remoteName := strings.TrimSpace(args.Name)
+		if remoteName == "" {
+			remoteName = filepath.Base(args.Path)
+		}
+
+		doEncrypt := args.Encrypt || strings.TrimSpace(args.Passphrase) != ""
+		var generatedPassphrase string
+		if doEncrypt {
+			pass := args.Passphrase
+			if pass == "" {
+				pass, err = izcrypto.GeneratePassphrase()
+				if err != nil {
+					return toolError(req.ID, fmt.Sprintf("failed to generate passphrase: %v", err))
+				}
+				generatedPassphrase = pass
+			}
+			tmpFile, err := os.CreateTemp("", "izerop-mcp-drop-*.izenc")
+			if err != nil {
+				return toolError(req.ID, fmt.Sprintf("failed to create temp file: %v", err))
+			}
+			tmpPath := tmpFile.Name()
+			tmpFile.Close()
+			defer os.Remove(tmpPath)
+
+			if err := izcrypto.EncryptFile(args.Path, tmpPath, pass); err != nil {
+				return toolError(req.ID, fmt.Sprintf("encryption failed: %v", err))
+			}
+			uploadPath = tmpPath
+			if !strings.HasSuffix(strings.ToLower(remoteName), ".izenc") {
+				remoteName += ".izenc"
+			}
+		}
+
+		client := s.client
+		if client == nil {
+			client = api.NewClient("https://izerop.com", "")
+		}
+		res, err := client.UploadToDrop(args.Drop, uploadPath, remoteName, args.Password, doEncrypt)
+		if err != nil {
+			return toolError(req.ID, err.Error())
+		}
+		if generatedPassphrase != "" {
+			res.Passphrase = generatedPassphrase
+		}
+		return toolJSON(req.ID, res)
+
+	case "izerop_delete_drop":
+		var args struct {
+			Drop string `json:"drop"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.Drop) == "" {
+			return toolError(req.ID, "drop (UUID or code) is required")
+		}
+		if err := s.client.DeleteDrop(args.Drop); err != nil {
+			return toolError(req.ID, err.Error())
+		}
+		return toolJSON(req.ID, map[string]interface{}{
+			"deleted": true,
+			"drop":    strings.TrimSpace(args.Drop),
+		})
 
 	default:
 		return toolError(req.ID, "unknown tool: "+params.Name)

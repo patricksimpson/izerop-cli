@@ -71,7 +71,7 @@ func main() {
 	}
 
 	cfg, err := config.LoadProfile(activeProfile)
-	if err != nil && os.Args[1] != "login" && os.Args[1] != "version" && os.Args[1] != "help" && os.Args[1] != "profile" && os.Args[1] != "encrypt" && os.Args[1] != "decrypt" {
+	if err != nil && os.Args[1] != "login" && os.Args[1] != "version" && os.Args[1] != "help" && os.Args[1] != "profile" && os.Args[1] != "encrypt" && os.Args[1] != "decrypt" && os.Args[1] != "drop" && os.Args[1] != "drops" {
 		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
 		fmt.Fprintf(os.Stderr, "Run 'izerop login' to configure.\n")
 		os.Exit(1)
@@ -111,6 +111,8 @@ func main() {
 		cmdSearch(cfg)
 	case "mcp":
 		cmdMCP(cfg)
+	case "drop", "drops":
+		cmdDrop(cfg, serverOverride)
 	case "versions":
 		cmdVersions(cfg)
 	case "conflicts":
@@ -2596,6 +2598,7 @@ Commands:
   versions    List version history for a file
   visibility  Set a file's public/private visibility (prints short URL)
   mcp         Start the stdio Model Context Protocol (MCP) server for AI agents
+  drop        Manage Upload Drops (create, list, show, send, toggle, delete)
   conflicts   List and resolve conflict files
   ls          List remote files and directories
   rm          Delete a file or directory
