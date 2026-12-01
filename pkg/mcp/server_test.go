@@ -58,8 +58,8 @@ func TestInitializeAndListTools(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 11 {
-		t.Fatalf("expected 11 MCP tools, got %d", len(listResp.Result.Tools))
+	if len(listResp.Result.Tools) != 12 {
+		t.Fatalf("expected 12 MCP tools, got %d", len(listResp.Result.Tools))
 	}
 }
 

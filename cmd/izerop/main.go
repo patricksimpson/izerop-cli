@@ -99,6 +99,8 @@ func main() {
 		cmdReconcile(cfg)
 	case "push":
 		cmdPush(cfg)
+	case "import":
+		cmdImport(cfg)
 	case "encrypt":
 		cmdEncrypt()
 	case "decrypt":

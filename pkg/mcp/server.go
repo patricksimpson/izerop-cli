@@ -294,6 +294,21 @@ func (s *Server) toolDefinitions() []toolDefinition {
 				},
 			},
 		},
+		{
+			Name:        "izerop_import_url",
+			Description: "Clone/import any remote http(s) URL (.html web page, .md, .txt, .pdf, image, etc.) directly into izerop storage and return its file record and short link.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"url"},
+				"properties": map[string]interface{}{
+					"url":          map[string]interface{}{"type": "string", "description": "Remote http:// or https:// URL to import."},
+					"name":         map[string]interface{}{"type": "string", "description": "Optional filename override."},
+					"directory_id": map[string]interface{}{"type": "string", "description": "Optional destination folder UUID (defaults to root)."},
+					"public":       map[string]interface{}{"type": "boolean", "description": "Whether to make the imported file public with a /s/<code> link."},
+					"expires":      map[string]interface{}{"type": "string", "description": "Optional expiry duration (e.g. 1h, 24h, 7d, 30d)."},
+				},
+			},
+		},
 	}
 }
 
@@ -631,6 +646,36 @@ func (s *Server) handleToolCall(req rpcRequest) rpcResponse {
 			"deleted": true,
 			"drop":    strings.TrimSpace(args.Drop),
 		})
+
+	case "izerop_import_url":
+		var args struct {
+			URL         string `json:"url"`
+			Name        string `json:"name"`
+			DirectoryID string `json:"directory_id"`
+			Public      *bool  `json:"public"`
+			Expires     string `json:"expires"`
+		}
+		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.URL) == "" {
+			return toolError(req.ID, "url is required")
+		}
+		importReq := api.ImportURLRequest{
+			URL:         strings.TrimSpace(args.URL),
+			Name:        strings.TrimSpace(args.Name),
+			DirectoryID: strings.TrimSpace(args.DirectoryID),
+			Public:      args.Public,
+		}
+		if args.Expires != "" {
+			secs, err := parseDuration(args.Expires)
+			if err != nil {
+				return toolError(req.ID, err.Error())
+			}
+			importReq.ExpiresIn = secs
+		}
+		file, err := s.client.ImportURL(importReq)
+		if err != nil {
+			return toolError(req.ID, err.Error())
+		}
+		return toolJSON(req.ID, file)
 
 	default:
 		return toolError(req.ID, "unknown tool: "+params.Name)
