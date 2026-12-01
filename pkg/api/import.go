@@ -16,6 +16,7 @@ type ImportURLRequest struct {
 	Name        string `json:"name,omitempty"`
 	Public      *bool  `json:"public,omitempty"`
 	ExpiresIn   int    `json:"expires_in,omitempty"`
+	RenderJS    bool   `json:"render_js,omitempty"`
 }
 
 // ImportURL clones a remote HTTP/HTTPS URL directly into the user's izerop account.

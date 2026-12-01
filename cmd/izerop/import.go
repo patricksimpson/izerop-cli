@@ -23,6 +23,7 @@ func cmdImport(cfg *config.Config) {
 	var expiresArg string
 	var publicFlag bool
 	var privateFlag bool
+	var renderFlag bool
 	var jsonOut bool
 
 	for i := 0; i < len(args); i++ {
@@ -32,6 +33,8 @@ func cmdImport(cfg *config.Config) {
 			publicFlag = true
 		case arg == "--private":
 			privateFlag = true
+		case arg == "--render" || arg == "--render-js" || arg == "-r":
+			renderFlag = true
 		case arg == "--json":
 			jsonOut = true
 		case arg == "--dir" && i+1 < len(args):
@@ -75,6 +78,7 @@ func cmdImport(cfg *config.Config) {
 		URL:         strings.TrimSpace(targetURL),
 		DirectoryID: dirID,
 		Name:        strings.TrimSpace(nameArg),
+		RenderJS:    renderFlag,
 	}
 	if publicFlag {
 		t := true
@@ -154,6 +158,7 @@ Options:
   --dir <id|name>     Destination folder ID, name, or path (defaults to /root)
   --public, -p        Make the imported file public with a /s/<code> short link
   --private           Keep the imported file private
+  --render, -r        Render JavaScript with headless Chromium before saving HTML (for SPAs)
   --expires <dur>     Public link expiry (e.g. 1h, 24h, 7d, 30d)
   --json              Output JSON response`)
 }

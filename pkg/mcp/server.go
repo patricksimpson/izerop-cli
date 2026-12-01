@@ -305,6 +305,7 @@ func (s *Server) toolDefinitions() []toolDefinition {
 					"name":         map[string]interface{}{"type": "string", "description": "Optional filename override."},
 					"directory_id": map[string]interface{}{"type": "string", "description": "Optional destination folder UUID (defaults to root)."},
 					"public":       map[string]interface{}{"type": "boolean", "description": "Whether to make the imported file public with a /s/<code> link."},
+					"render_js":    map[string]interface{}{"type": "boolean", "description": "Render JavaScript with headless Chromium before saving HTML (useful for SPAs/dynamic pages)."},
 					"expires":      map[string]interface{}{"type": "string", "description": "Optional expiry duration (e.g. 1h, 24h, 7d, 30d)."},
 				},
 			},
@@ -653,6 +654,7 @@ func (s *Server) handleToolCall(req rpcRequest) rpcResponse {
 			Name        string `json:"name"`
 			DirectoryID string `json:"directory_id"`
 			Public      *bool  `json:"public"`
+			RenderJS    bool   `json:"render_js"`
 			Expires     string `json:"expires"`
 		}
 		if err := json.Unmarshal(params.Arguments, &args); err != nil || strings.TrimSpace(args.URL) == "" {
@@ -663,6 +665,7 @@ func (s *Server) handleToolCall(req rpcRequest) rpcResponse {
 			Name:        strings.TrimSpace(args.Name),
 			DirectoryID: strings.TrimSpace(args.DirectoryID),
 			Public:      args.Public,
+			RenderJS:    args.RenderJS,
 		}
 		if args.Expires != "" {
 			secs, err := parseDuration(args.Expires)
