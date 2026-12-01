@@ -6,11 +6,18 @@ on:
   pull_request:
     branches: [master]
 
+concurrency:
+  group: test-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, beelink]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: true
 
       - uses: actions/setup-go@v5
         with:
@@ -21,3 +28,7 @@ jobs:
 
       - name: Build
         run: make build
+
+      - name: Clean workspace artifacts
+        if: always()
+        run: rm -rf dist izerop

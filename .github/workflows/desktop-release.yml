@@ -10,21 +10,27 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, beelink]
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          clean: true
 
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
 
-      - name: Install Linux dependencies
+      - name: Check Linux desktop build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
+          set -euo pipefail
+          pkg-config --exists gtk+-3.0 webkit2gtk-4.0
 
       - name: Install Wails
-        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+        run: |
+          set -euo pipefail
+          go install github.com/wailsapp/wails/v2/cmd/wails@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build Linux
         run: |
@@ -36,6 +42,10 @@ jobs:
         with:
           name: linux-build
           path: izerop-desktop-linux-amd64
+
+      - name: Clean workspace artifacts
+        if: always()
+        run: rm -rf izerop-desktop-linux-amd64 cmd/desktop/build/bin
 
   build-macos:
     runs-on: macos-latest
@@ -89,8 +99,12 @@ jobs:
 
   release:
     needs: [build-linux, build-macos, build-windows]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, beelink]
+    timeout-minutes: 15
     steps:
+      - name: Clean prior release workspace
+        run: rm -rf artifacts dist
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -109,3 +123,7 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+      - name: Clean release workspace
+        if: always()
+        run: rm -rf artifacts dist
