@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -483,19 +484,41 @@ func (c *Client) DownloadFile(fileID string, dest io.Writer) (string, error) {
 	}
 
 	// Try to get filename from Content-Disposition header
-	filename := ""
-	if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-		if i := bytes.Index([]byte(cd), []byte("filename=")); i >= 0 {
-			filename = string([]byte(cd)[i+9:])
-			filename = strings.Trim(filename, `"' `)
-		}
-	}
+	filename := parseContentDispositionFilename(resp.Header.Get("Content-Disposition"))
 
 	if _, err := io.Copy(dest, resp.Body); err != nil {
 		return filename, fmt.Errorf("error writing file: %w", err)
 	}
 
 	return filename, nil
+}
+
+func parseContentDispositionFilename(cd string) string {
+	if strings.TrimSpace(cd) == "" {
+		return ""
+	}
+	if _, params, err := mime.ParseMediaType(cd); err == nil {
+		if name := strings.TrimSpace(params["filename"]); name != "" {
+			base := filepath.Base(name)
+			if base != "." && base != string(filepath.Separator) {
+				return base
+			}
+		}
+	}
+	if i := bytes.Index([]byte(cd), []byte("filename=")); i >= 0 {
+		raw := string([]byte(cd)[i+9:])
+		if semi := strings.IndexByte(raw, ';'); semi >= 0 {
+			raw = raw[:semi]
+		}
+		raw = strings.Trim(raw, `"' `)
+		if raw != "" {
+			base := filepath.Base(raw)
+			if base != "." && base != string(filepath.Separator) {
+				return base
+			}
+		}
+	}
+	return ""
 }
 
 // CreateTextFile creates a text file (stored in DB, not S3).

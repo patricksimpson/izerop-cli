@@ -75,7 +75,11 @@ func assetName() string {
 		goarch = "arm64"
 	}
 
-	return fmt.Sprintf("izerop-%s-%s", goos, goarch)
+	name := fmt.Sprintf("izerop-%s-%s", goos, goarch)
+	if goos == "windows" {
+		name += ".exe"
+	}
+	return name
 }
 
 // FindAsset finds the matching asset for this platform.

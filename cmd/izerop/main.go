@@ -789,26 +789,35 @@ func cmdPush(cfg *config.Config) {
 }
 
 func cmdEncrypt() {
-	// Usage: izerop encrypt <file> [-o <output.izenc>] [--passphrase <pass>]
+	// Usage: izerop encrypt <file> [-o|--out <output.izenc>] [--passphrase <pass>]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop encrypt <file> [-o <output.izenc>] [--passphrase <pass>]\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop encrypt <file> [-o|--out <output.izenc>] [--passphrase <pass>]\n")
 		os.Exit(1)
 	}
 	src := os.Args[2]
 	outPath := src + ".izenc"
 	var passphrase string
 	for i := 3; i < len(os.Args); i++ {
-		switch os.Args[i] {
-		case "-o", "--output":
+		arg := os.Args[i]
+		switch {
+		case arg == "-o" || arg == "--out" || arg == "--output":
 			if i+1 < len(os.Args) {
 				outPath = os.Args[i+1]
 				i++
 			}
-		case "--passphrase":
+		case strings.HasPrefix(arg, "-o="):
+			outPath = strings.TrimPrefix(arg, "-o=")
+		case strings.HasPrefix(arg, "--out="):
+			outPath = strings.TrimPrefix(arg, "--out=")
+		case strings.HasPrefix(arg, "--output="):
+			outPath = strings.TrimPrefix(arg, "--output=")
+		case arg == "--passphrase":
 			if i+1 < len(os.Args) {
 				passphrase = os.Args[i+1]
 				i++
 			}
+		case strings.HasPrefix(arg, "--passphrase="):
+			passphrase = strings.TrimPrefix(arg, "--passphrase=")
 		}
 	}
 
@@ -834,9 +843,9 @@ func cmdEncrypt() {
 }
 
 func cmdDecrypt() {
-	// Usage: izerop decrypt <file.izenc> [-o <output>] [--passphrase <pass>]
+	// Usage: izerop decrypt <file.izenc> [-o|--out <output>] [--passphrase <pass>]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop decrypt <file.izenc> [-o <output>] [--passphrase <pass>]\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop decrypt <file.izenc> [-o|--out <output>] [--passphrase <pass>]\n")
 		os.Exit(1)
 	}
 	src := os.Args[2]
@@ -846,17 +855,26 @@ func cmdDecrypt() {
 	}
 	var passphrase string
 	for i := 3; i < len(os.Args); i++ {
-		switch os.Args[i] {
-		case "-o", "--output":
+		arg := os.Args[i]
+		switch {
+		case arg == "-o" || arg == "--out" || arg == "--output":
 			if i+1 < len(os.Args) {
 				outPath = os.Args[i+1]
 				i++
 			}
-		case "--passphrase":
+		case strings.HasPrefix(arg, "-o="):
+			outPath = strings.TrimPrefix(arg, "-o=")
+		case strings.HasPrefix(arg, "--out="):
+			outPath = strings.TrimPrefix(arg, "--out=")
+		case strings.HasPrefix(arg, "--output="):
+			outPath = strings.TrimPrefix(arg, "--output=")
+		case arg == "--passphrase":
 			if i+1 < len(os.Args) {
 				passphrase = os.Args[i+1]
 				i++
 			}
+		case strings.HasPrefix(arg, "--passphrase="):
+			passphrase = strings.TrimPrefix(arg, "--passphrase=")
 		}
 	}
 
@@ -1283,9 +1301,9 @@ func cmdURL(cfg *config.Config) {
 }
 
 func cmdPull(cfg *config.Config) {
-	// Usage: izerop pull <file_id> [--out <path>]
+	// Usage: izerop pull <file_id> [-o|--out <path>]
 	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: izerop pull <file_id> [--out <path>]\n")
+		fmt.Fprintf(os.Stderr, "Usage: izerop pull <file_id> [-o|--out <path>]\n")
 		os.Exit(1)
 	}
 
@@ -1293,16 +1311,25 @@ func cmdPull(cfg *config.Config) {
 	var outPath string
 
 	for i := 3; i < len(os.Args); i++ {
-		if os.Args[i] == "--out" && i+1 < len(os.Args) {
-			outPath = os.Args[i+1]
-			i++
+		arg := os.Args[i]
+		switch {
+		case arg == "-o" || arg == "--out" || arg == "--output":
+			if i+1 < len(os.Args) {
+				outPath = os.Args[i+1]
+				i++
+			}
+		case strings.HasPrefix(arg, "-o="):
+			outPath = strings.TrimPrefix(arg, "-o=")
+		case strings.HasPrefix(arg, "--out="):
+			outPath = strings.TrimPrefix(arg, "--out=")
+		case strings.HasPrefix(arg, "--output="):
+			outPath = strings.TrimPrefix(arg, "--output=")
 		}
 	}
 
 	client := newClient(cfg)
 
-	// If no output path, we need to figure out the filename
-	// First download to a buffer to get the filename from headers
+	// If no output path, resolve filename from Content-Disposition or file metadata
 	if outPath == "" {
 		// Download to temp, then rename
 		tmpFile, err := os.CreateTemp("", "izerop-dl-*")
@@ -1320,6 +1347,14 @@ func cmdPull(cfg *config.Config) {
 			os.Exit(1)
 		}
 
+		if filename == "" {
+			if entry, metaErr := client.GetFile(fileID); metaErr == nil && entry != nil && entry.Name != "" {
+				base := filepath.Base(entry.Name)
+				if base != "." && base != string(filepath.Separator) {
+					filename = base
+				}
+			}
+		}
 		if filename == "" {
 			filename = fileID
 		}
@@ -2546,27 +2581,30 @@ Usage:
   izerop <command> [options]
 
 Commands:
-  login     Authenticate with izerop server
-  status    Show connection and sync status
-  sync      Sync local directory with server
-  reconcile Full reconcile using server manifest (recovery/verification)
-  watch     Watch and sync (fsnotify + polling, --daemon for background)
-  logs      View watch daemon logs (--follow, --tail N)
-  push      Upload files (--public, --expires 24h|7d, prints short URL)
-  url       Get the short URL for a file (--asset for direct asset URL)
-  search    Search remote files, notes, and short codes
-  versions  List version history for a file
+  login       Authenticate with izerop server
+  status      Show connection and sync status
+  sync        Sync local directory with server
+  reconcile   Full reconcile using server manifest (recovery/verification)
+  watch       Watch and sync (fsnotify + polling, --daemon for background)
+  logs        View watch daemon logs (--follow, --tail N)
+  push        Upload files (--public, --encrypt, --expires, --password, --max-views)
+  pull        Download a file from server (-o/--out <path>)
+  encrypt     Encrypt a local file with AES-256-GCM (IZENC1, -o/--out <path>)
+  decrypt     Decrypt an .izenc file locally (-o/--out <path>)
+  url         Get the short URL for a file (--asset for direct asset URL)
+  search      Search remote files, notes, and short codes
+  versions    List version history for a file
   visibility  Set a file's public/private visibility (prints short URL)
-  conflicts List and resolve conflict files
-  pull      Download files from server
-  ls        List remote files and directories
-  rm        Delete a file or directory
-  mv        Move/rename a file
-  client    Name this device for sync tracking
-  profile   Manage profiles (list, add, remove, use)
-  update    Self-update to latest release
-  version   Print version
-  help      Show this help
+  mcp         Start the stdio Model Context Protocol (MCP) server for AI agents
+  conflicts   List and resolve conflict files
+  ls          List remote files and directories
+  rm          Delete a file or directory
+  mv          Move/rename a file
+  client      Name this device for sync tracking
+  profile     Manage profiles (list, add, remove, use)
+  update      Self-update to latest release
+  version     Print version
+  help        Show this help
 
 Profile Commands:
   profile list                  List all profiles
